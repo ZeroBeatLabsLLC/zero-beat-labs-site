@@ -1,0 +1,47 @@
+name: Claude review
+# Runs once per PR: the plugin skips a PR it has already commented on.
+on:
+  pull_request:
+    types: [opened, ready_for_review, reopened]
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  review:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 1
+      # The saved secret has line breaks from a wrapped terminal copy.
+      - id: token
+        env:
+          T: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          T=$(printf %s "$T" | tr -d '[:space:]')
+          echo "::add-mask::$T"
+          echo "value=$T" >> "$GITHUB_OUTPUT"
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        with:
+          claude_code_oauth_token: ${{ steps.token.outputs.value }}
+          github_token: ${{ github.token }}
+          # Without this the job ends before the background reviewers report.
+          settings: '{"env":{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":"1"}}'
+          plugin_marketplaces: "https://github.com/anthropics/claude-plugins-official.git"
+          plugins: "code-review@claude-plugins-official"
+          prompt: "/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}"
+          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
+      - name: Fail if no review was posted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          count() { gh api --paginate "repos/$GITHUB_REPOSITORY/$1" --jq '.[] | select(.user.login == "github-actions[bot]") | .id' | wc -l; }
+          n=$(( $(count "pulls/$PR/comments") + $(count "issues/$PR/comments") ))
+          echo "$n review comment(s)"
+          [ "$n" -gt 0 ] || { echo "::error::Claude finished without posting a review"; exit 1; }
